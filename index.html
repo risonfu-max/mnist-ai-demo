@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>我的手写数字识别 AI</title>
+    <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.min.js"></script>
+    <style>
+        body { font-family: sans-serif; display: flex; flex-direction: column; align-items: center; background: #f0f2f5; }
+        h1 { color: #333; }
+        /* 画板样式：黑底白字，模拟 MNIST 格式 */
+        canvas { border: 4px solid #333; border-radius: 10px; background-color: black; cursor: crosshair; touch-action: none; }
+        .controls { margin-top: 20px; }
+        button { padding: 10px 20px; font-size: 16px; cursor: pointer; background-color: #007bff; color: white; border: none; border-radius: 5px; margin: 0 10px; }
+        button.clear { background-color: #6c757d; }
+        #result { font-size: 24px; margin-top: 20px; font-weight: bold; color: #333; }
+    </style>
+</head>
+<body>
+
+    <h1>🎨 手写数字识别 (ONNX 版)</h1>
+    
+    <canvas id="mainCanvas" width="280" height="280"></canvas>
+    
+    <canvas id="smallCanvas" width="28" height="28" style="display:none;"></canvas>
+
+    <div class="controls">
+        <button class="clear" onclick="clearCanvas()">🧹 清空</button>
+        <button onclick="predict()">🤖 识别</button>
+    </div>
+
+    <div id="result">等待绘制...</div>
+
+    <script>
+        let session;
+        const canvas = document.getElementById('mainCanvas');
+        const ctx = canvas.getContext('2d');
+        const smallCanvas = document.getElementById('smallCanvas');
+        const smallCtx = smallCanvas.getContext('2d');
+
+        // --- 1. 初始化: 加载模型 ---
+        async function loadModel() {
+            try {
+                document.getElementById('result').innerText = "正在加载模型...";
+                // 这里加载同目录下的 .onnx 文件
+                session = await ort.InferenceSession.create('./mnist_cnn.onnx');
+                document.getElementById('result').innerText = "✅ 模型就绪！请在上方绘制数字";
+            } catch (e) {
+                document.getElementById('result').innerText = "❌ 模型加载失败: " + e;
+                console.error(e);
+            }
+        }
+        loadModel();
+
+        // --- 2. 画板逻辑 (鼠标/触摸) ---
+        let isDrawing = false;
+        
+        // 设置画笔：白色粗线条 (MNIST是黑底白字)
+        ctx.strokeStyle = 'white';
+        ctx.lineWidth = 20;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        function start(e) { isDrawing = true; draw(e); }
+        function end() { isDrawing = false; ctx.beginPath(); }
+        function draw(e) {
+            if (!isDrawing) return;
+            e.preventDefault(); // 防止手机滚动
+            const rect = canvas.getBoundingClientRect();
+            const x = (e.clientX || e.touches[0].clientX) - rect.left;
+            const y = (e.clientY || e.touches[0].clientY) - rect.top;
+            ctx.lineTo(x, y);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+        }
+
+        // 绑定事件
+        canvas.addEventListener('mousedown', start);
+        canvas.addEventListener('mouseup', end);
+        canvas.addEventListener('mousemove', draw);
+        canvas.addEventListener('touchstart', start);
+        canvas.addEventListener('touchend', end);
+        canvas.addEventListener('touchmove', draw);
+
+        function clearCanvas() {
+            ctx.fillStyle = 'black';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            document.getElementById('result').innerText = "等待绘制...";
+        }
+        // 初始化黑色背景
+        clearCanvas();
+
+        // --- 3. 核心逻辑: 处理图片并预测 ---
+        async function predict() {
+            if (!session) { alert("模型还没加载好！"); return; }
+
+            // A. 缩放: 把 280x280 的画缩放到 28x28
+            smallCtx.drawImage(canvas, 0, 0, 28, 28);
+            
+            // B. 提取像素数据
+            const imageData = smallCtx.getImageData(0, 0, 28, 28);
+            const data = imageData.data; // RGBA 数组
+            const inputData = new Float32Array(28 * 28);
+
+            // C. 预处理: RGBA -> 单通道 Float (0~1)
+            // 我们的模型需要 (1, 1, 28, 28)
+            for (let i = 0; i < 28 * 28; i++) {
+                // 取红色通道 (R) 即可，因为是黑白图 R=G=B
+                // 归一化到 0.0 - 1.0
+                inputData[i] = data[i * 4] / 255.0; 
+            }
+
+            // D. 构建 Tensor
+            const tensor = new ort.Tensor('float32', inputData, [1, 1, 28, 28]);
+
+            // E. 运行推理 (Inference)
+            // 注意: 'input' 必须和你导出时 python 代码里的 input_names=['input'] 一致
+            const feeds = { input: tensor }; 
+            const results = await session.run(feeds);
+
+            // F. 获取结果 (Softmax 输出)
+            // 注意: 'output' 必须和你导出时 python 代码里的 output_names=['output'] 一致
+            const outputData = results.output.data;
+            
+            // 找最大值的索引 (Argmax)
+            let maxVal = -Infinity;
+            let maxIndex = -1;
+            for (let i = 0; i < 10; i++) {
+                if (outputData[i] > maxVal) {
+                    maxVal = outputData[i];
+                    maxIndex = i;
+                }
+            }
+
+            document.getElementById('result').innerText = `🔮 AI 预测结果: ${maxIndex}`;
+        }
+    </script>
+</body>
+</html>
